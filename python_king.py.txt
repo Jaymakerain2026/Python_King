@@ -1,0 +1,155 @@
+import pygame
+import sqlite3
+import random
+import time
+
+# ==========================================
+# 1. DATABASE & LEDGER LOGIC
+# ==========================================
+DB_PATH = "python_king_ledger.db"
+
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('''CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, balance INTEGER)''')
+    c.execute("INSERT OR IGNORE INTO users (user_id, balance) VALUES ('player1', 1000)")
+    conn.commit()
+    return conn
+
+def get_balance(conn):
+    return conn.execute("SELECT balance FROM users WHERE user_id='player1'").fetchone()[0]
+
+def add_balance(conn, amount):
+    conn.execute("UPDATE users SET balance = balance + ? WHERE user_id='player1'", (amount,))
+    conn.commit()
+
+def compute_payout(enemy_type, level, character_tier):
+    base_rewards = {"small": 10, "medium": 30, "large": 100, "boss": 1000}
+    base = base_rewards.get(enemy_type, 10)
+    level_mult = 1 + (level * 0.1)
+    char_mult = 1 + (character_tier * 0.5)
+    return int(base * level_mult * char_mult)
+
+# ==========================================
+# 2. GAME CLASSES & LOGIC
+# ==========================================
+class Fish:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        # Determine rarity and stats
+        self.type = random.choices(["small", "medium", "large", "boss"], weights=[0.6, 0.25, 0.10, 0.05])[0]
+        self.level = random.randint(1, 5)
+        
+        # Set visuals and speed based on type
+        if self.type == "small":
+            self.color = (50, 255, 50)  # Green
+            self.speed = random.randint(3, 5)
+            self.width, self.height = 30, 15
+        elif self.type == "medium":
+            self.color = (50, 50, 255)  # Blue
+            self.speed = random.randint(5, 8)
+            self.width, self.height = 45, 20
+        elif self.type == "large":
+            self.color = (255, 165, 0)  # Orange
+            self.speed = random.randint(8, 12)
+            self.width, self.height = 60, 30
+        else: # boss
+            self.color = (255, 50, 50)  # Red
+            self.speed = random.randint(12, 18)
+            self.width, self.height = 80, 40
+
+        # Starting position (off-screen to the left)
+        self.rect = pygame.Rect(-100, random.randint(150, 500), self.width, self.height)
+
+    def move(self):
+        self.rect.x += self.speed
+        # If it swims completely off the right side, it escaped; spawn a new one
+        if self.rect.x > 800:
+            self.reset()
+            return "escaped"
+        return "swimming"
+
+# ==========================================
+# 3. MAIN GAME LOOP
+# ==========================================
+def main():
+    pygame.init()
+    screen = pygame.display.set_mode((800, 600))
+    pygame.display.set_caption("Python King: Timing Prototype")
+    clock = pygame.time.Clock()
+    font_large = pygame.font.SysFont(None, 48)
+    font_small = pygame.font.SysFont(None, 28)
+
+    conn = init_db()
+    balance = get_balance(conn)
+    
+    # Game objects
+    current_fish = Fish()
+    catch_zone = pygame.Rect(350, 0, 100, 600) # Vertical strip in the center
+    character_tier = 1 
+
+    running = True
+    last_action_text = "Wait for the fish to enter the center zone..."
+    last_action_time = 0
+    text_color = (200, 200, 200)
+
+    while running:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                running = False
+                
+            if ev.type == pygame.KEYDOWN:
+                if ev.key == pygame.K_k:
+                    # Check if the fish is inside the catch zone
+                    if current_fish.rect.colliderect(catch_zone):
+                        payout = compute_payout(current_fish.type, current_fish.level, character_tier)
+                        add_balance(conn, payout)
+                        balance = get_balance(conn)
+                        
+                        last_action_text = f"SUCCESS! Caught {current_fish.type.upper()}! +{payout} Tokens"
+                        text_color = (50, 255, 50)
+                        current_fish.reset() # Spawn next fish
+                    else:
+                        last_action_text = "MISSED! You reeled in too early or too late."
+                        text_color = (255, 50, 50)
+                    
+                    last_action_time = time.time()
+
+        # 1. Update Game State
+        status = current_fish.move()
+        if status == "escaped":
+            last_action_text = "A fish got away!"
+            text_color = (200, 200, 200)
+            last_action_time = time.time()
+
+        # 2. Draw Background
+        screen.fill((10, 30, 60))
+
+        # 3. Draw Catch Zone (slightly lighter blue)
+        pygame.draw.rect(screen, (20, 50, 90), catch_zone)
+        
+        # 4. Draw Fish
+        pygame.draw.rect(screen, current_fish.color, current_fish.rect)
+
+        # 5. Draw UI
+        bal_txt = font_large.render(f"Token Ledger: {balance}", True, (255, 215, 0))
+        screen.blit(bal_txt, (20, 20))
+
+        inst_txt = font_small.render("Press 'K' when the block is in the lighter center zone!", True, (255, 255, 255))
+        screen.blit(inst_txt, (20, 80))
+
+        # Action Feed
+        if time.time() - last_action_time < 3: 
+            act_txt = font_small.render(last_action_text, True, text_color)
+            screen.blit(act_txt, (20, 120))
+
+        pygame.display.flip()
+        clock.tick(60) # Increased to 60 FPS for smoother movement
+
+    pygame.quit()
+    conn.close()
+
+if __name__ == "__main__":
+    main()
